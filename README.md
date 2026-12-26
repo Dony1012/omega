@@ -39,6 +39,22 @@ Set the local variables in `.env` before using authentication. `npm run dev` sta
 7. Confirm `/api/health` reports `configured: true`, `databaseAvailable: true`, and `migrationsApplied: true`. Until then, authentication and private APIs return unavailable responses.
 8. Verify registration, email verification, login/logout, password reset, customer access isolation, admin authorization, profile updates, KYC document access, and migration behavior against test accounts before launch.
 
+### Provision the first administrator
+
+Use a local or staging database until the owner explicitly approves production access. The provisioning script requires an existing active customer account whose email has been verified, and it can run only once:
+
+1. Configure `.env` using `.env.example`; keep the file private (it is gitignored).
+2. Apply migrations with `npm run db:migrate`, then register and verify the owner's account using the local app.
+3. Confirm `DATABASE_URL` points to the intended database, then set the exact verified account email and provision it:
+
+   ```powershell
+   $env:SUPER_ADMIN_EMAIL = 'owner@example.com'
+   npm run admin:provision
+   Remove-Item Env:\SUPER_ADMIN_EMAIL
+   ```
+
+4. Sign in at `/admin/login` and complete the required administrator two-factor enrollment. The script records the role grant in the append-only administrator activity log; it does not bypass sign-in or database role checks.
+
 Required Render environment variables:
 
 - `DATABASE_URL`

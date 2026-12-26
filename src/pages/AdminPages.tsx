@@ -131,7 +131,7 @@ export function AdminLoginPage() {
         <p className="admin-eyebrow">RESTRICTED STAFF ACCESS</p>
         <h1>Administrator sign in</h1>
         <p className="admin-login-description">Sign in with an account that has an active administrator role. Admin permissions are checked by the database on every request.</p>
-        {!configured && <AdminNotice error>Render authentication is not configured. Admin sign in is unavailable.</AdminNotice>}
+        {!configured && <AdminNotice error>Admin sign-in is unavailable until PostgreSQL, authentication, email delivery, and the required environment variables are configured. Apply migrations, verify the owner account, then provision it with npm run admin:provision.</AdminNotice>}
         <form className="admin-form" onSubmit={submit}>
           {!twoFactorRequired && <>
             <label><span>Email address</span><input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
