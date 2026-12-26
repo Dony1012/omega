@@ -10,15 +10,35 @@ export interface ProfileRow {
   updated_at: string
 }
 
-export interface ReferralRelationshipRow {
+export interface ReferralCounts {
+  total: number
+  qualified: number
+  pending: number
+  rejected: number
+}
+
+export interface PublishedReferralRewardRow {
+  reward_key: 'rolex' | 'car' | 'dubai_trip'
+  name: string
+  description: string
+  qualification_target: number | null
+  qualification_terms: string
+  availability: string
+  claim_instructions: string
+  terms: string
+}
+
+export interface CustomerRewardClaimRow {
   id: string
-  referrer_user_id: string
-  referred_user_id: string
-  status: 'pending' | 'qualified' | 'rejected'
-  qualified_at: string | null
+  reward_key: PublishedReferralRewardRow['reward_key']
+  reward_name: string
+  status: 'pending' | 'approved' | 'rejected' | 'fulfilled' | 'acknowledged'
+  qualification_snapshot: Record<string, unknown>
+  requested_at: string
   reviewed_at: string | null
-  review_reason: string | null
-  created_at: string
+  fulfilled_at: string | null
+  fulfilment_reference: string | null
+  acknowledgement: string | null
 }
 
 export interface InvestmentRecordRow {

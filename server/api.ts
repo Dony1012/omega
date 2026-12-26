@@ -10,6 +10,8 @@ import { evaluateLaunchGate } from './launchGate.js'
 import {
   decryptPrivateData, detectDocumentMime, encryptPrivateData, parseEncryptionKey, privateFingerprint, sha256,
 } from './privateData.js'
+import { canReviewReferral } from './referralRegistration.js'
+import { canRequestRewardClaim, nextRewardClaimStatus } from './referralRewards.js'
 
 type AppUser = {
   id: string
@@ -621,7 +623,7 @@ export function registerApi(app: Express) {
     try {
       const user = await requireCustomer(req, res)
       if (!user) return
-      const [profile, balances, investments, deposits, withdrawals, transactions, notifications, referrals, plans, now] = await Promise.all([
+      const [profile, balances, investments, deposits, withdrawals, transactions, notifications, referralCounts, plans, referralRewards, rewardClaims, now] = await Promise.all([
         pool!.query(`SELECT id, full_name, phone, referral_code, account_status, email_verified,
           identity_verification_status, created_at, updated_at FROM profiles WHERE id = $1`, [user.id]),
         pool!.query(`SELECT user_id, currency, available_balance, invested_balance, pending_withdrawal_balance,
@@ -642,14 +644,28 @@ export function registerApi(app: Express) {
           FROM transaction_records WHERE user_id = $1 ORDER BY created_at DESC LIMIT 500`, [user.id]),
         pool!.query(`SELECT id, user_id, title, message, notification_type, is_read, created_at, read_at
           FROM user_notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 200`, [user.id]),
-        pool!.query(`SELECT id, referrer_user_id, referred_user_id, status, qualified_at,
-          reviewed_at, review_reason, created_at
-          FROM referral_relationships WHERE referrer_user_id = $1 ORDER BY created_at DESC LIMIT 500`, [user.id]),
+        pool!.query(`SELECT count(*)::int AS total,
+            count(*) FILTER (WHERE status = 'qualified')::int AS qualified,
+            count(*) FILTER (WHERE status = 'pending')::int AS pending,
+            count(*) FILTER (WHERE status = 'rejected')::int AS rejected
+          FROM referral_relationships WHERE referrer_user_id = $1`, [user.id]),
         pool!.query(`SELECT id, name, description, maturity_days, currency, package_key, required_amount::text,
           approved_benefits, fees, terms, benefit_status, package_published
           FROM investment_plans
           WHERE status = 'active' AND package_published = true AND currency IS NOT NULL
           ORDER BY CASE package_key WHEN 'starter' THEN 1 WHEN 'premium' THEN 2 WHEN 'elite' THEN 3 ELSE 4 END`),
+        pool!.query(`SELECT reward_key, name, description, qualification_target, qualification_terms,
+            availability, claim_instructions, terms
+          FROM referral_rewards
+          WHERE campaign_status = 'published' AND owner_approved = true AND legal_reviewed = true
+          ORDER BY CASE reward_key WHEN 'rolex' THEN 1 WHEN 'car' THEN 2 ELSE 3 END`),
+        pool!.query(`SELECT c.id, c.reward_key, r.name AS reward_name, c.status,
+            c.qualification_snapshot, c.requested_at, c.reviewed_at, c.fulfilled_at,
+            c.fulfilment_reference, c.acknowledgement
+          FROM referral_reward_claims c
+          JOIN referral_rewards r ON r.reward_key = c.reward_key
+          WHERE c.user_id = $1
+          ORDER BY c.requested_at DESC LIMIT 100`, [user.id]),
         pool!.query('SELECT now() AS server_now'),
       ])
       res.json({
@@ -660,12 +676,138 @@ export function registerApi(app: Express) {
         withdrawals: numberColumns(withdrawals.rows, ['amount']),
         transactions: numberColumns(transactions.rows, ['amount']),
         notifications: notifications.rows,
-        referrals: referrals.rows,
+        referralCounts: referralCounts.rows[0],
+        referralRewards: referralRewards.rows,
+        rewardClaims: rewardClaims.rows,
         investmentPlans: plans.rows,
         serverNow: now.rows[0].server_now,
       })
     } catch (error) {
       next(error)
+    }
+  })
+
+  app.post('/api/rewards/:rewardKey/claims', async (req, res, next) => {
+    const user = await requireCustomer(req, res)
+    if (!user) return
+    if (!['rolex', 'car', 'dubai_trip'].includes(req.params.rewardKey)) {
+      fail(res, 404, 'The reward category was not found.')
+      return
+    }
+
+    const client = await pool!.connect()
+    try {
+      await client.query('BEGIN')
+      const reward = await client.query(
+        `SELECT reward_key, campaign_status, owner_approved, legal_reviewed,
+            qualification_target, qualification_terms
+         FROM referral_rewards WHERE reward_key = $1 FOR SHARE`,
+        [req.params.rewardKey],
+      )
+      if (!reward.rowCount) {
+        await client.query('ROLLBACK')
+        fail(res, 404, 'The reward category was not found.')
+        return
+      }
+      const qualified = await client.query(
+        `SELECT count(*)::int AS qualified_count
+         FROM referral_relationships WHERE referrer_user_id = $1 AND status = 'qualified'`,
+        [user.id],
+      )
+      const qualifiedCount = qualified.rows[0].qualified_count
+      const campaign = reward.rows[0]
+      if (!canRequestRewardClaim({
+        campaignStatus: campaign.campaign_status,
+        ownerApproved: campaign.owner_approved,
+        legalReviewed: campaign.legal_reviewed,
+        qualificationTarget: campaign.qualification_target,
+        qualifiedReferralCount: qualifiedCount,
+      })) {
+        await client.query('ROLLBACK')
+        fail(res, 409, 'This reward is unpublished or its qualification requirements are not met.')
+        return
+      }
+
+      const snapshot = {
+        qualifiedReferralCount: qualifiedCount,
+        qualificationTarget: campaign.qualification_target,
+        qualificationTerms: campaign.qualification_terms,
+      }
+      const claim = await client.query(
+        `INSERT INTO referral_reward_claims(user_id, reward_key, qualification_snapshot)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (user_id, reward_key) DO NOTHING
+         RETURNING id, reward_key, status, qualification_snapshot, requested_at`,
+        [user.id, req.params.rewardKey, JSON.stringify(snapshot)],
+      )
+      if (!claim.rowCount) {
+        await client.query('ROLLBACK')
+        fail(res, 409, 'A claim for this reward has already been submitted.')
+        return
+      }
+      await client.query(
+        `INSERT INTO referral_reward_audit(
+           claim_id, actor_user_id, target_user_id, action, details
+         ) VALUES ($1, $2, $2, 'claim_requested', $3::jsonb)`,
+        [claim.rows[0].id, user.id, JSON.stringify(snapshot)],
+      )
+      await client.query('COMMIT')
+      res.status(201).json(claim.rows[0])
+    } catch (error) {
+      await client.query('ROLLBACK')
+      next(error)
+    } finally {
+      client.release()
+    }
+  })
+
+  app.post('/api/reward-claims/:claimId/acknowledgement', async (req, res, next) => {
+    const user = await requireCustomer(req, res)
+    if (!user) return
+    const body = objectBody(req.body)
+    const acknowledgement = typeof body?.acknowledgement === 'string' ? body.acknowledgement.trim() : ''
+    if (acknowledgement.length < 5 || acknowledgement.length > 1000) {
+      fail(res, 400, 'Enter an acknowledgement between 5 and 1000 characters.')
+      return
+    }
+
+    const client = await pool!.connect()
+    try {
+      await client.query('BEGIN')
+      const claim = await client.query(
+        `SELECT id, reward_key, status FROM referral_reward_claims
+         WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [req.params.claimId, user.id],
+      )
+      if (!claim.rowCount) {
+        await client.query('ROLLBACK')
+        fail(res, 404, 'The reward claim was not found.')
+        return
+      }
+      const nextStatus = nextRewardClaimStatus(claim.rows[0].status, 'acknowledge')
+      if (!nextStatus) {
+        await client.query('ROLLBACK')
+        fail(res, 409, 'Only fulfilled reward claims can be acknowledged.')
+        return
+      }
+      const updated = await client.query(
+        `UPDATE referral_reward_claims SET status = $2, acknowledgement = $3
+         WHERE id = $1 RETURNING id, reward_key, status, acknowledgement`,
+        [claim.rows[0].id, nextStatus, acknowledgement],
+      )
+      await client.query(
+        `INSERT INTO referral_reward_audit(
+           claim_id, actor_user_id, target_user_id, action, details
+         ) VALUES ($1, $2, $2, 'claim_acknowledged', $3::jsonb)`,
+        [claim.rows[0].id, user.id, JSON.stringify({ reward_key: claim.rows[0].reward_key })],
+      )
+      await client.query('COMMIT')
+      res.json(updated.rows[0])
+    } catch (error) {
+      await client.query('ROLLBACK')
+      next(error)
+    } finally {
+      client.release()
     }
   })
 
@@ -1683,7 +1825,7 @@ export function registerApi(app: Express) {
 
   app.get('/api/admin/referrals', async (req, res, next) => {
     try {
-      const actor = await requireAdmin(req, res, 'users')
+      const actor = await requireAdmin(req, res, 'referrals')
       if (!actor) return
       const result = await pool!.query(
         `SELECT r.id, r.referrer_user_id, ru.email AS referrer_email, pu.full_name AS referrer_name,
@@ -1704,7 +1846,7 @@ export function registerApi(app: Express) {
   })
 
   app.post('/api/admin/referrals/:referralId/review', async (req, res, next) => {
-    const actor = await requireAdmin(req, res, 'users', true)
+    const actor = await requireAdmin(req, res, 'referrals', true)
     if (!actor) return
     const body = objectBody(req.body)
     const status = body?.status
@@ -1725,6 +1867,11 @@ export function registerApi(app: Express) {
       if (!referral.rowCount) {
         await client.query('ROLLBACK')
         fail(res, 404, 'Referral record was not found.')
+        return
+      }
+      if (!canReviewReferral(referral.rows[0].status)) {
+        await client.query('ROLLBACK')
+        fail(res, 409, 'Only pending referrals can be reviewed.')
         return
       }
       await client.query(
@@ -1785,8 +1932,10 @@ export function registerApi(app: Express) {
       || (qualificationTarget !== null && (!Number.isInteger(qualificationTarget) || qualificationTarget < 1))
       || qualificationTerms.length > 3000 || !['draft', 'pending_approval', 'published', 'suspended'].includes(String(campaignStatus))
       || availability.length > 300 || claimInstructions.length > 3000 || terms.length > 5000
-      || (campaignStatus === 'published' && (!ownerApproved || !legalReviewed))) {
-      fail(res, 400, 'Enter valid reward details. Published rewards require owner and legal approval.')
+      || (campaignStatus === 'published'
+        && (!ownerApproved || !legalReviewed || qualificationTarget === null
+          || qualificationTerms.length === 0 || terms.length === 0))) {
+      fail(res, 400, 'Published rewards require owner and legal approval, a qualification target, and complete terms.')
       return
     }
     const client = await pool!.connect()
@@ -1815,6 +1964,131 @@ export function registerApi(app: Express) {
       })
       await client.query('COMMIT')
       res.json(result.rows[0])
+    } catch (error) {
+      await client.query('ROLLBACK')
+      next(error)
+    } finally {
+      client.release()
+    }
+  })
+
+  app.get('/api/admin/reward-claims', async (req, res, next) => {
+    try {
+      const actor = await requireAdmin(req, res, 'rewards')
+      if (!actor) return
+      const claims = await pool!.query(
+        `SELECT c.id, c.user_id, u.email AS user_email, p.full_name AS user_name,
+            c.reward_key, r.name AS reward_name, c.status, c.qualification_snapshot,
+            c.requested_at, c.reviewed_at, c.review_reason, c.fulfilled_at,
+            c.fulfilment_reference, c.acknowledgement
+         FROM referral_reward_claims c
+         JOIN "user" u ON u.id = c.user_id
+         JOIN referral_rewards r ON r.reward_key = c.reward_key
+         LEFT JOIN profiles p ON p.id = c.user_id
+         ORDER BY c.requested_at DESC LIMIT 500`,
+      )
+      await auditAdminRead(actor.id, 'admin_viewed_referral_reward_claims', null)
+      res.json(claims.rows)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.post('/api/admin/reward-claims/:claimId/review', async (req, res, next) => {
+    const actor = await requireAdmin(req, res, 'rewards', true)
+    if (!actor) return
+    const body = objectBody(req.body)
+    const action = body?.action
+    const reason = typeof body?.reason === 'string' ? body.reason.trim() : ''
+    const fulfilmentReference = typeof body?.fulfilmentReference === 'string'
+      ? body.fulfilmentReference.trim()
+      : ''
+    if ((action !== 'approve' && action !== 'reject' && action !== 'fulfill')
+      || reason.length < 5 || reason.length > 1000
+      || (action === 'fulfill' && (fulfilmentReference.length < 1 || fulfilmentReference.length > 300))) {
+      fail(res, 400, 'Choose a valid claim action, provide a reason, and include a fulfilment reference when fulfilling.')
+      return
+    }
+
+    const client = await pool!.connect()
+    try {
+      await client.query('BEGIN')
+      const claim = await client.query(
+        `SELECT c.id, c.user_id, c.reward_key, c.status,
+            r.campaign_status, r.owner_approved, r.legal_reviewed,
+            r.qualification_target, r.qualification_terms
+         FROM referral_reward_claims c
+         JOIN referral_rewards r ON r.reward_key = c.reward_key
+         WHERE c.id = $1
+         FOR UPDATE OF c, r`,
+        [req.params.claimId],
+      )
+      if (!claim.rowCount) {
+        await client.query('ROLLBACK')
+        fail(res, 404, 'The reward claim was not found.')
+        return
+      }
+      const current = claim.rows[0]
+      const nextStatus = nextRewardClaimStatus(current.status, action)
+      if (!nextStatus) {
+        await client.query('ROLLBACK')
+        fail(res, 409, 'That action is not allowed for the current claim status.')
+        return
+      }
+      let qualifiedCount: number | null = null
+      if (action === 'approve') {
+        const qualified = await client.query(
+          `SELECT count(*)::int AS qualified_count
+           FROM referral_relationships WHERE referrer_user_id = $1 AND status = 'qualified'`,
+          [current.user_id],
+        )
+        const currentQualifiedCount: number = qualified.rows[0].qualified_count
+        qualifiedCount = currentQualifiedCount
+        if (!canRequestRewardClaim({
+          campaignStatus: current.campaign_status,
+          ownerApproved: current.owner_approved,
+          legalReviewed: current.legal_reviewed,
+          qualificationTarget: current.qualification_target,
+          qualifiedReferralCount: currentQualifiedCount,
+        })) {
+          await client.query('ROLLBACK')
+          fail(res, 409, 'The campaign is not published or the customer no longer meets its eligibility requirements.')
+          return
+        }
+      }
+
+      const updated = await client.query(
+        `UPDATE referral_reward_claims SET status = $2,
+            reviewed_by = CASE WHEN $2 IN ('approved', 'rejected') THEN $3 ELSE reviewed_by END,
+            reviewed_at = CASE WHEN $2 IN ('approved', 'rejected') THEN now() ELSE reviewed_at END,
+            review_reason = CASE WHEN $2 IN ('approved', 'rejected') THEN $4 ELSE review_reason END,
+            fulfilled_at = CASE WHEN $2 = 'fulfilled' THEN now() ELSE fulfilled_at END,
+            fulfilment_reference = CASE WHEN $2 = 'fulfilled' THEN $5 ELSE fulfilment_reference END
+         WHERE id = $1 RETURNING id, status`,
+        [current.id, nextStatus, actor.id, reason, fulfilmentReference || null],
+      )
+      const auditDetails = {
+        reward_key: current.reward_key,
+        previous_status: current.status,
+        status: nextStatus,
+        reason,
+        ...(qualifiedCount === null ? {} : { qualified_referral_count: qualifiedCount }),
+        ...(fulfilmentReference ? { fulfilment_reference: fulfilmentReference } : {}),
+      }
+      await client.query(
+        `INSERT INTO referral_reward_audit(
+           claim_id, actor_user_id, target_user_id, action, reason, details
+         ) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+        [current.id, actor.id, current.user_id, `claim_${nextStatus}`, reason, JSON.stringify(auditDetails)],
+      )
+      await auditAdmin(client, actor.id, `referral_reward_claim_${nextStatus}`, current.user_id, {
+        claim_id: current.id,
+        reward_key: current.reward_key,
+        previous_status: current.status,
+        reason,
+      })
+      await client.query('COMMIT')
+      res.json(updated.rows[0])
     } catch (error) {
       await client.query('ROLLBACK')
       next(error)

@@ -62,8 +62,23 @@ export function listInvestmentPlans(): Promise<InvestmentPlanRow[]> {
   return apiRequest<InvestmentPlanRow[]>('/api/admin/plans')
 }
 
-export function listAdminReferrals(): Promise<Array<Record<string, unknown>>> {
-  return apiRequest<Array<Record<string, unknown>>>('/api/admin/referrals')
+export interface AdminReferralRow {
+  id: string
+  referrer_user_id: string
+  referrer_email: string
+  referrer_name: string | null
+  referred_user_id: string
+  referred_email: string
+  referred_name: string | null
+  status: 'pending' | 'qualified' | 'rejected'
+  qualified_at: string | null
+  reviewed_at: string | null
+  review_reason: string | null
+  created_at: string
+}
+
+export function listAdminReferrals(): Promise<AdminReferralRow[]> {
+  return apiRequest<AdminReferralRow[]>('/api/admin/referrals')
 }
 
 export function reviewAdminReferral(referralId: string, status: 'qualified' | 'rejected', reason: string) {
@@ -107,6 +122,37 @@ export function saveAdminReward(rewardKey: ReferralRewardRow['reward_key'], inpu
       legalReviewed: input.legal_reviewed,
     }),
   })
+}
+
+export interface AdminRewardClaimRow {
+  id: string
+  user_id: string
+  user_email: string
+  user_name: string | null
+  reward_key: ReferralRewardRow['reward_key']
+  reward_name: string
+  status: 'pending' | 'approved' | 'rejected' | 'fulfilled' | 'acknowledged'
+  qualification_snapshot: Record<string, unknown>
+  requested_at: string
+  reviewed_at: string | null
+  review_reason: string | null
+  fulfilled_at: string | null
+  fulfilment_reference: string | null
+  acknowledgement: string | null
+}
+
+export function listAdminRewardClaims(): Promise<AdminRewardClaimRow[]> {
+  return apiRequest<AdminRewardClaimRow[]>('/api/admin/reward-claims')
+}
+
+export function reviewAdminRewardClaim(
+  claimId: string,
+  input: { action: 'approve' | 'reject' | 'fulfill'; reason: string; fulfilmentReference?: string },
+) {
+  return apiRequest<{ id: string; status: AdminRewardClaimRow['status'] }>(
+    `/api/admin/reward-claims/${encodeURIComponent(claimId)}/review`,
+    { method: 'POST', body: JSON.stringify(input) },
+  )
 }
 
 export function saveInvestmentPlan(input: {

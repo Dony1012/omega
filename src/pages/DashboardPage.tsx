@@ -10,6 +10,8 @@ import { loadDashboardData, type DashboardData } from '../lib/dashboardData'
 import { activateFundedInvestment } from '../lib/investmentApi'
 import { investmentCountdown } from '../lib/investmentMath'
 import { apiRequest } from '../lib/api'
+import { acknowledgeRewardClaim, requestRewardClaim } from '../lib/rewardApi'
+import { getRewardProgress } from '../lib/referralProgress'
 import { IdentityVerificationSection } from '../components/IdentityVerificationSection'
 import { SecurityCenter } from '../components/SecurityCenter'
 
@@ -246,6 +248,153 @@ function InvestmentOpportunities({
   )
 }
 
+function ClaimAcknowledgement({ busy, onAcknowledge }: {
+  busy: boolean
+  onAcknowledge: (acknowledgement: string) => void
+}) {
+  const [acknowledgement, setAcknowledgement] = useState('')
+
+  return (
+    <form className="dashboard-profile-form" onSubmit={(event) => {
+      event.preventDefault()
+      onAcknowledge(acknowledgement)
+    }}>
+      <label><span>Acknowledge receipt</span><textarea required minLength={5} maxLength={1000} value={acknowledgement} onChange={(event) => setAcknowledgement(event.target.value)} /></label>
+      <button className="button button-gold" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Confirm receipt'}</button>
+    </form>
+  )
+}
+
+function ReferralRewardsSection({ data, onActivity }: {
+  data: DashboardData
+  onActivity: () => void
+}) {
+  const [pendingAction, setPendingAction] = useState('')
+  const [message, setMessage] = useState('')
+  const [messageIsError, setMessageIsError] = useState(false)
+  const summary = data.referralCounts
+  const rolexReward = data.referralRewards.find((reward) => reward.reward_key === 'rolex')
+  const rolexProgress = rolexReward?.qualification_target
+    ? getRewardProgress(summary.qualified, rolexReward.qualification_target)
+    : null
+
+  async function requestClaim(rewardKey: 'rolex' | 'car' | 'dubai_trip') {
+    setPendingAction(rewardKey)
+    setMessage('')
+    try {
+      await requestRewardClaim(rewardKey)
+      setMessage('Your claim request has been submitted for review.')
+      setMessageIsError(false)
+      onActivity()
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The reward claim could not be submitted.')
+      setMessageIsError(true)
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function acknowledgeClaim(claimId: string, acknowledgement: string) {
+    setPendingAction(claimId)
+    setMessage('')
+    try {
+      await acknowledgeRewardClaim(claimId, acknowledgement)
+      setMessage('Receipt acknowledgement saved.')
+      setMessageIsError(false)
+      onActivity()
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The acknowledgement could not be saved.')
+      setMessageIsError(true)
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  return (
+    <>
+      <section className="dashboard-card">
+        <h2>Referral & rewards</h2>
+        <p>Referral counts update after authorized review. Reward claims are available only for published campaigns with approved eligibility terms.</p>
+        <div className="referral-code-box"><span>Your referral code</span><strong>{data.profile?.referral_code ?? '—'}</strong></div>
+        <label className="dashboard-profile-form"><span>Unique referral link</span><input readOnly value={`${window.location.origin}/register?ref=${encodeURIComponent(data.profile?.referral_code ?? '')}`} /></label>
+        <button className="button button-gold dashboard-action-link" type="button" onClick={() => {
+          const referralLink = `${window.location.origin}/register?ref=${encodeURIComponent(data.profile?.referral_code ?? '')}`
+          try {
+            void navigator.clipboard.writeText(referralLink).catch(() => window.prompt('Copy your referral link:', referralLink))
+          } catch {
+            window.prompt('Copy your referral link:', referralLink)
+          }
+        }}>Copy referral link</button>
+        <div className="dashboard-metrics referral-metrics">
+          <article className="dashboard-metric"><span>Total referrals</span><strong>{summary.total}</strong></article>
+          <article className="dashboard-metric"><span>Qualified</span><strong>{summary.qualified}</strong></article>
+          <article className="dashboard-metric"><span>Pending</span><strong>{summary.pending}</strong></article>
+          <article className="dashboard-metric"><span>Rejected</span><strong>{summary.rejected}</strong></article>
+        </div>
+        <p className="dashboard-footer">Referral progress refreshes automatically while this section is open.</p>
+      </section>
+      <section className="dashboard-card">
+        <h2>Rolex Reward Progress</h2>
+        {rolexProgress
+          ? <>
+            <p>{rolexProgress.qualifiedCount} / {rolexProgress.target} qualified referrals</p>
+            <div className="referral-progress" role="progressbar" aria-label="Rolex referral reward progress" aria-valuemin={0} aria-valuemax={rolexProgress.target} aria-valuenow={Math.min(rolexProgress.qualifiedCount, rolexProgress.target)}>
+              <span style={{ width: `${rolexProgress.percentage}%` }} />
+            </div>
+            <div className="status-pill status-pill-muted"><i />{rolexReward?.availability}</div>
+          </>
+          : <p>No Rolex reward campaign is currently published. Owner and legal approval are required before claims can open.</p>}
+      </section>
+      <section className="dashboard-card">
+        <h2>Available rewards</h2>
+        {data.referralRewards.length === 0
+          ? <EmptyState>No reward campaigns are currently published.</EmptyState>
+          : <div className="investment-plan-list">
+            {data.referralRewards.map((reward) => {
+              const target = reward.qualification_target
+              const progress = target !== null ? getRewardProgress(summary.qualified, target) : null
+              const claim = data.rewardClaims.find((item) => item.reward_key === reward.reward_key)
+              const eligible = target !== null && summary.qualified >= target
+              return <article className="investment-plan-card" key={reward.reward_key}>
+                <span>{reward.name}</span>
+                <p>{reward.description}</p>
+                <p>{reward.qualification_terms}</p>
+                {progress && <p>{progress.qualifiedCount} / {progress.target} qualified referrals</p>}
+                <p>{reward.availability}</p>
+                <details><summary>Campaign terms</summary><p>{reward.terms}</p></details>
+                {claim
+                  ? <div className="status-pill status-pill-muted"><i />Claim {claim.status.replaceAll('_', ' ')}</div>
+                  : eligible
+                    ? <button className="button button-gold" type="button" disabled={pendingAction === reward.reward_key} onClick={() => void requestClaim(reward.reward_key)}>{pendingAction === reward.reward_key ? 'Submitting…' : 'Request claim'}</button>
+                    : <p>Claim eligibility has not been met.</p>}
+                {!claim && reward.claim_instructions && <p>{reward.claim_instructions}</p>}
+              </article>
+            })}
+          </div>}
+      </section>
+      <section className="dashboard-card">
+        <h2>Claim and reward history</h2>
+        {data.rewardClaims.length === 0
+          ? <EmptyState>No reward claims have been submitted.</EmptyState>
+          : <ul className="dashboard-notifications">
+            {data.rewardClaims.map((claim) => (
+              <li key={claim.id}>
+                <div>
+                  <strong>{claim.reward_name}</strong>
+                  <p><StatusTag value={claim.status} /> · Requested {formatDate(claim.requested_at)}</p>
+                  {claim.fulfilled_at && <p>Fulfilled {formatDate(claim.fulfilled_at)}{claim.fulfilment_reference ? ` · Reference ${claim.fulfilment_reference}` : ''}</p>}
+                  {claim.acknowledgement && <p>{claim.acknowledgement}</p>}
+                  {claim.status === 'fulfilled' && <ClaimAcknowledgement busy={pendingAction === claim.id} onAcknowledge={(text) => void acknowledgeClaim(claim.id, text)} />}
+                </div>
+              </li>
+            ))}
+          </ul>}
+      </section>
+      {message && <p className={messageIsError ? 'dashboard-error' : 'dashboard-form-message'} role={messageIsError ? 'alert' : 'status'}>{message}</p>}
+    </>
+  )
+}
+
 function SectionContent({
   section,
   data,
@@ -316,56 +465,7 @@ function SectionContent({
     )
   }
   if (section === 'transactions') return <section className="dashboard-card"><h2>Transactions</h2><TransactionRows data={data} /></section>
-  if (section === 'referrals') {
-    const qualified = data.referrals.filter((referral) => referral.status === 'qualified').length
-    const pending = data.referrals.filter((referral) => referral.status === 'pending').length
-    const rejected = data.referrals.filter((referral) => referral.status === 'rejected').length
-    const referralLink = `${window.location.origin}/register?ref=${encodeURIComponent(data.profile?.referral_code ?? '')}`
-    async function copyReferralLink() {
-      try {
-        await navigator.clipboard.writeText(referralLink)
-      } catch {
-        window.prompt('Copy your referral link:', referralLink)
-      }
-    }
-    return (
-      <>
-        <section className="dashboard-card">
-          <h2>Referral & rewards</h2>
-          <p>This campaign is not active. Referral totals update only after a published eligibility rule and authorized verification are completed.</p>
-          <div className="referral-code-box"><span>Your referral code</span><strong>{data.profile?.referral_code ?? '—'}</strong></div>
-          <label className="dashboard-profile-form"><span>Unique referral link</span><input readOnly value={referralLink} /></label>
-          <button className="button button-gold dashboard-action-link" type="button" onClick={() => void copyReferralLink()}>Copy referral link</button>
-          <div className="dashboard-metrics referral-metrics">
-            <article className="dashboard-metric"><span>Total referrals</span><strong>{data.referrals.length}</strong></article>
-            <article className="dashboard-metric"><span>Qualified</span><strong>{qualified}</strong></article>
-            <article className="dashboard-metric"><span>Pending</span><strong>{pending}</strong></article>
-            <article className="dashboard-metric"><span>Rejected</span><strong>{rejected}</strong></article>
-          </div>
-        </section>
-        <section className="dashboard-card">
-          <h2>Rolex Reward Progress</h2>
-          <p>{qualified} / 20 qualified referrals</p>
-          <div className="referral-progress" role="progressbar" aria-label="Rolex referral reward progress" aria-valuemin={0} aria-valuemax={20} aria-valuenow={Math.min(qualified, 20)}>
-            <span style={{ width: `${Math.min(100, (qualified / 20) * 100)}%` }} />
-          </div>
-          <div className="status-pill status-pill-muted"><i />Reward unavailable pending legal and owner approval</div>
-        </section>
-        <section className="dashboard-card">
-          <h2>Available rewards</h2>
-          <div className="investment-plan-list">
-            <article className="investment-plan-card"><span>Rolex reward</span><h3>Rolex wristwatch</h3><p>Qualification target: 20 eligible and verified referrals. Campaign not published.</p></article>
-            <article className="investment-plan-card"><span>Car reward</span><h3>Vehicle campaign</h3><p>Car category and qualification threshold require owner and legal approval.</p></article>
-            <article className="investment-plan-card"><span>Dubai reward</span><h3>Company-sponsored Dubai trip</h3><p>Covered expenses and qualification criteria are not established.</p></article>
-          </div>
-        </section>
-        <section className="dashboard-card">
-          <h2>Claim and reward history</h2>
-          <EmptyState>No approved reward claims or fulfilment records are available.</EmptyState>
-        </section>
-      </>
-    )
-  }
+  if (section === 'referrals') return <ReferralRewardsSection data={data} onActivity={onActivity} />
   if (section === 'notifications') {
     return (
       <section className="dashboard-card">
@@ -488,6 +588,28 @@ export function DashboardPage() {
     return () => { active = false }
   }, [userId, refreshVersion])
 
+  useEffect(() => {
+    if (!userId || section !== 'referrals') return
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setRefreshVersion((version) => version + 1)
+      }
+    }
+    const refreshOnHistoryNavigation = () => {
+      if (new URLSearchParams(window.location.search).get('section') === 'referrals') {
+        setRefreshVersion((version) => version + 1)
+      }
+    }
+    const timer = window.setInterval(refreshWhenVisible, 60_000)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
+    window.addEventListener('popstate', refreshOnHistoryNavigation)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+      window.removeEventListener('popstate', refreshOnHistoryNavigation)
+    }
+  }, [userId, section])
+
   async function logout() {
     setSignOutError('')
     const result = await signOut()
@@ -496,6 +618,9 @@ export function DashboardPage() {
   }
 
   function chooseSection(next: DashboardSection) {
+    if (next === 'referrals') {
+      setRefreshVersion((version) => version + 1)
+    }
     setSearchParams(next === 'overview' ? {} : { section: next })
   }
 

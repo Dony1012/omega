@@ -19,9 +19,11 @@ export function hasAdminPermission(role: string, permission: AdminPermission) {
 
 export function canAdminWrite(role: string, permission: AdminPermission, readOnly: boolean) {
   if (readOnly) return false
-  const writeRoles = permission === 'compliance'
+  const writeRoles = permission === 'compliance' || permission === 'rewards'
     ? ['super_admin', 'compliance_officer']
-    : ['super_admin', 'admin']
+    : permission === 'referrals'
+      ? ['super_admin', 'admin', 'compliance_officer']
+      : ['super_admin', 'admin']
   return writeRoles.includes(role)
 }
 

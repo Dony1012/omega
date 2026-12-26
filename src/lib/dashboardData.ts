@@ -5,7 +5,9 @@ import type {
   DepositRecordRow,
   InvestmentRecordRow,
   ProfileRow,
-  ReferralRelationshipRow,
+  CustomerRewardClaimRow,
+  PublishedReferralRewardRow,
+  ReferralCounts,
   TransactionRecordRow,
   UserNotificationRow,
   WithdrawalRecordRow,
@@ -19,7 +21,9 @@ export interface DashboardData {
   withdrawals: WithdrawalRecordRow[]
   transactions: TransactionRecordRow[]
   notifications: UserNotificationRow[]
-  referrals: ReferralRelationshipRow[]
+  referralCounts: ReferralCounts
+  referralRewards: PublishedReferralRewardRow[]
+  rewardClaims: CustomerRewardClaimRow[]
   investmentPlans: CustomerInvestmentPlanRow[]
   serverNow: string
 }

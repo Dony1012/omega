@@ -10,8 +10,11 @@ import {
   getAdminOverview, getAdminUserDetail, listAdminActivity, listAdminPayments,
   listAdminInvestments, listAdminUserInvestments, listAdminUsers, listInvestmentPlans,
   saveInvestmentPlan, listAdminReferrals, reviewAdminReferral, listAdminRewards, saveAdminReward,
+  listAdminRewardClaims, reviewAdminRewardClaim,
 } from '../lib/adminApi'
+import type { AdminReferralRow, AdminRewardClaimRow } from '../lib/adminApi'
 import { toCsv } from '../lib/csv'
+import { adminReferralsToCsv } from '../lib/referralCsv'
 import type {
   AdminInvestmentRow, AdminPaymentRow, AdminUserDetailRow, InvestmentPlanRow, InvestmentRecordRow,
 } from '../lib/database.types'
@@ -383,6 +386,16 @@ function exportAdminInvestments(records: AdminInvestmentRow[]) {
   URL.revokeObjectURL(url)
 }
 
+function exportAdminReferrals(records: AdminReferralRow[]) {
+  const csv = adminReferralsToCsv(records)
+  const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }))
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `omega-referral-records-${new Date().toISOString().slice(0, 10)}.csv`
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
 function InvestmentsSection() {
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
@@ -656,9 +669,13 @@ function PlansSection({ role }: { role: AdminRole }) {
 }
 
 function ReferralsSection() {
+  const { role, readOnly } = useAdminRoute()
   const load = useCallback(() => listAdminReferrals(), [])
-  const referrals = useAdminResource('admin-referrals', load)
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const referrals = useAdminResource(`admin-referrals:${refreshVersion}`, load)
   const [message, setMessage] = useState('')
+  const canReview = !readOnly
+    && (role === 'super_admin' || role === 'admin' || role === 'compliance_officer')
 
   async function review(id: string, status: 'qualified' | 'rejected') {
     const reason = window.prompt(`Enter a specific reason to mark this referral ${status}:`)?.trim() ?? ''
@@ -666,6 +683,7 @@ function ReferralsSection() {
     try {
       await reviewAdminReferral(id, status, reason)
       setMessage(`Referral marked ${status}.`)
+      setRefreshVersion((version) => version + 1)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Referral could not be updated.')
     }
@@ -676,15 +694,19 @@ function ReferralsSection() {
       <div className="admin-section-heading"><div><h2>Referral management</h2><p>Referral qualification requires published campaign terms, a verified account, and an authorized human review.</p></div></div>
       {message && <AdminNotice>{message}</AdminNotice>}
       <LoadingOrError loading={referrals.loading} error={referrals.error} />
+      <div className="admin-form-actions">
+        <button className="admin-button admin-button-outline" type="button" disabled={!referrals.data?.length} onClick={() => referrals.data && exportAdminReferrals(referrals.data)}><Download size={15} /> Export CSV</button>
+      </div>
+      <p className="admin-readonly-note">Exports contain customer names and email addresses and include up to the 500 most recent referral records.</p>
       {referrals.data && (referrals.data.length === 0
         ? <p className="admin-empty">No referral relationships are recorded.</p>
         : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Referrer</th><th>Referred user</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody>
           {referrals.data.map((item) => <tr key={String(item.id)}>
             <td><strong>{String(item.referrer_name ?? item.referrer_email ?? item.referrer_user_id)}</strong><small>{String(item.referrer_email ?? item.referrer_user_id)}</small></td>
             <td><strong>{String(item.referred_name ?? item.referred_email ?? item.referred_user_id)}</strong><small>{String(item.referred_email ?? item.referred_user_id)}</small></td>
-            <td><span className={`admin-status admin-status-${String(item.status)}`}>{String(item.status).replaceAll('_', ' ')}</span></td>
+            <td><span className={`admin-status admin-status-${item.status}`}>{item.status.replaceAll('_', ' ')}</span></td>
             <td>{new Date(String(item.created_at)).toLocaleString()}</td>
-            <td>{item.status === 'pending' && <div className="admin-form-actions"><button className="admin-text-button" type="button" onClick={() => void review(String(item.id), 'qualified')}>Qualify</button><button className="admin-text-button" type="button" onClick={() => void review(String(item.id), 'rejected')}>Reject</button></div>}</td>
+            <td>{canReview && item.status === 'pending' && <div className="admin-form-actions"><button className="admin-text-button" type="button" onClick={() => void review(item.id, 'qualified')}>Qualify</button><button className="admin-text-button" type="button" onClick={() => void review(item.id, 'rejected')}>Reject</button></div>}</td>
           </tr>)}
         </tbody></table></div>)}
     </section>
@@ -692,10 +714,12 @@ function ReferralsSection() {
 }
 
 function RewardsSection() {
+  const { role, readOnly } = useAdminRoute()
   const load = useCallback(() => listAdminRewards(), [])
   const rewards = useAdminResource('admin-rewards', load)
   const [message, setMessage] = useState('')
   const [savingKey, setSavingKey] = useState('')
+  const canManage = !readOnly && (role === 'super_admin' || role === 'compliance_officer')
 
   async function saveReward(reward: Parameters<typeof saveAdminReward>[1] & { reward_key: 'rolex' | 'car' | 'dubai_trip' }) {
     setSavingKey(reward.reward_key)
@@ -715,16 +739,89 @@ function RewardsSection() {
       <div className="admin-section-heading"><div><h2>Rewards management</h2><p>Rolex, car, and Dubai rewards remain unpublished until owner and legal approval are recorded.</p></div></div>
       {message && <AdminNotice>{message}</AdminNotice>}
       <LoadingOrError loading={rewards.loading} error={rewards.error} />
+      {!canManage && <AdminNotice>Reward changes and claim decisions require a writable super-admin or compliance-officer role.</AdminNotice>}
       {rewards.data?.map((reward) => (
-        <RewardEditor key={reward.reward_key} reward={reward} busy={savingKey === reward.reward_key} onSave={saveReward} />
+        <RewardEditor key={reward.reward_key} reward={reward} busy={savingKey === reward.reward_key} canManage={canManage} onSave={saveReward} />
       ))}
+      <RewardClaimsSection canManage={canManage} />
     </section>
   )
 }
 
-function RewardEditor({ reward, busy, onSave }: {
+function RewardClaimsSection({ canManage }: { canManage: boolean }) {
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const load = useCallback(() => listAdminRewardClaims(), [])
+  const claims = useAdminResource(`admin-reward-claims:${refreshVersion}`, load)
+  const [message, setMessage] = useState('')
+  const [messageIsError, setMessageIsError] = useState(false)
+
+  async function reviewClaim(claim: AdminRewardClaimRow, action: 'approve' | 'reject' | 'fulfill') {
+    const reasonInput = window.prompt(`Enter a specific reason to ${action} this ${claim.reward_name} claim:`)
+    if (reasonInput === null) return
+    const reason = reasonInput.trim()
+    if (reason.length < 5 || reason.length > 1000) {
+      setMessage('Enter a reason between 5 and 1000 characters.')
+      setMessageIsError(true)
+      return
+    }
+    const fulfilmentReferenceInput = action === 'fulfill'
+      ? window.prompt('Enter the private fulfilment or tracking reference:')
+      : ''
+    if (fulfilmentReferenceInput === null) return
+    const fulfilmentReference = fulfilmentReferenceInput?.trim() ?? ''
+    if (action === 'fulfill' && (fulfilmentReference.length < 1 || fulfilmentReference.length > 300)) {
+      setMessage('Enter a fulfilment reference between 1 and 300 characters.')
+      setMessageIsError(true)
+      return
+    }
+    setMessage('')
+    setMessageIsError(false)
+    try {
+      await reviewAdminRewardClaim(claim.id, { action, reason, ...(action === 'fulfill' ? { fulfilmentReference } : {}) })
+      setMessage(`Claim ${action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'marked fulfilled'}.`)
+      setMessageIsError(false)
+      setRefreshVersion((version) => version + 1)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'The reward claim could not be updated.')
+      setMessageIsError(true)
+    }
+  }
+
+  return (
+    <section className="admin-panel">
+      <div className="admin-section-heading"><div><h3>Reward claims</h3><p>Every decision and fulfilment action is transactionally recorded in the append-only audit log.</p></div></div>
+      {message && <AdminNotice error={messageIsError}>{message}</AdminNotice>}
+      <LoadingOrError loading={claims.loading} error={claims.error} />
+      {claims.data && (claims.data.length === 0
+        ? <p className="admin-empty">No reward claims have been submitted.</p>
+        : <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Customer</th><th>Reward</th><th>Status</th><th>Eligibility snapshot</th><th>Requested</th><th></th></tr></thead><tbody>
+          {claims.data.map((claim) => {
+            const qualifiedCount = claim.qualification_snapshot.qualifiedReferralCount
+            const target = claim.qualification_snapshot.qualificationTarget
+            return <tr key={claim.id}>
+              <td><strong>{claim.user_name ?? claim.user_email}</strong><small>{claim.user_email}</small></td>
+              <td>{claim.reward_name}</td>
+              <td><span className={`admin-status admin-status-${claim.status}`}>{claim.status.replaceAll('_', ' ')}</span></td>
+              <td>{typeof qualifiedCount === 'number' && typeof target === 'number' ? `${qualifiedCount} / ${target} qualified` : 'Unavailable'}</td>
+              <td>{new Date(claim.requested_at).toLocaleString()}</td>
+              <td>{canManage && <div className="admin-form-actions">
+                {claim.status === 'pending' && <>
+                  <button className="admin-text-button" type="button" onClick={() => void reviewClaim(claim, 'approve')}>Approve</button>
+                  <button className="admin-text-button" type="button" onClick={() => void reviewClaim(claim, 'reject')}>Reject</button>
+                </>}
+                {claim.status === 'approved' && <button className="admin-text-button" type="button" onClick={() => void reviewClaim(claim, 'fulfill')}>Mark fulfilled</button>}
+              </div>}</td>
+            </tr>
+          })}
+        </tbody></table></div>)}
+    </section>
+  )
+}
+
+function RewardEditor({ reward, busy, canManage, onSave }: {
   reward: import('../lib/adminApi').ReferralRewardRow
   busy: boolean
+  canManage: boolean
   onSave: (reward: import('../lib/adminApi').ReferralRewardRow) => void
 }) {
   const [draft, setDraft] = useState(reward)
@@ -743,7 +840,7 @@ function RewardEditor({ reward, busy, onSave }: {
       <label><span>Terms and covered expenses</span><textarea rows={5} maxLength={5000} value={draft.terms} onChange={(event) => setDraft({ ...draft, terms: event.target.value })} /></label>
       <label><span>Owner approved</span><select value={draft.owner_approved ? 'yes' : 'no'} onChange={(event) => setDraft({ ...draft, owner_approved: event.target.value === 'yes' })}><option value="no">No</option><option value="yes">Yes</option></select></label>
       <label><span>Legal reviewed</span><select value={draft.legal_reviewed ? 'yes' : 'no'} onChange={(event) => setDraft({ ...draft, legal_reviewed: event.target.value === 'yes' })}><option value="no">No</option><option value="yes">Yes</option></select></label>
-      <button className="admin-button admin-button-gold" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save reward configuration'}</button>
+      <button className="admin-button admin-button-gold" type="submit" disabled={busy || !canManage}>{busy ? 'Saving…' : 'Save reward configuration'}</button>
     </form>
   )
 }

@@ -49,5 +49,13 @@ describe('stripSessionCredentials', () => {
       expect(canAdminWrite('compliance_officer', 'compliance', false)).toBe(true)
       expect(canAdminWrite('finance_admin', 'payments', false)).toBe(false)
     })
+
+    it('allows authorized compliance staff to manage referrals and rewards, but not read-only staff', () => {
+      expect(hasAdminPermission('compliance_officer', 'referrals')).toBe(true)
+      expect(canAdminWrite('compliance_officer', 'referrals', false)).toBe(true)
+      expect(canAdminWrite('compliance_officer', 'rewards', false)).toBe(true)
+      expect(canAdminWrite('support_admin', 'referrals', false)).toBe(false)
+      expect(canAdminWrite('super_admin', 'rewards', true)).toBe(false)
+    })
   })
 })

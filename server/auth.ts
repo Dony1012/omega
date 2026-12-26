@@ -5,6 +5,7 @@ import { pool } from './db/pool.js'
 import { environment, isBackendConfigured } from './env.js'
 import { sendAccountEmail, sendSecurityNotice } from './email.js'
 import { privateFingerprint } from './privateData.js'
+import { normalizeReferralCode, referralAttributionError } from './referralRegistration.js'
 
 const databasePool = pool
 
@@ -102,20 +103,25 @@ export const auth = databasePool && isBackendConfigured()
           before: async (user) => {
             const name = typeof user.name === 'string' ? user.name.trim() : ''
             const phone = typeof user.phone === 'string' ? user.phone.trim() : ''
-            const referralCode = typeof user.referralCode === 'string' ? user.referralCode.trim() : ''
+            const normalizedReferral = normalizeReferralCode(user.referralCode)
+            const referralCode = normalizedReferral.code
             if (name.length < 2 || name.length > 100) {
               throw APIError.fromStatus('BAD_REQUEST', { message: 'Enter a name between 2 and 100 characters.' })
             }
-            if (referralCode.length > 32) {
+            if (!normalizedReferral.valid) {
               throw APIError.fromStatus('BAD_REQUEST', { message: 'Referral codes can be up to 32 characters.' })
             }
             if (referralCode) {
               const referral = await databasePool.query(
-                `SELECT 1 FROM profiles WHERE upper(referral_code) = upper($1)`,
+                `SELECT id FROM profiles WHERE upper(referral_code) = upper($1)`,
                 [referralCode],
               )
-              if (!referral.rowCount) {
+              const attributionError = referralAttributionError(referral.rows[0]?.id ?? null, user.id)
+              if (attributionError === 'invalid_code') {
                 throw APIError.fromStatus('BAD_REQUEST', { message: 'The referral code is not valid.' })
+              }
+              if (attributionError === 'self_referral') {
+                throw APIError.fromStatus('BAD_REQUEST', { message: 'An account cannot refer itself.' })
               }
             }
             return { data: { ...user, name, ...(phone ? { phone } : {}), referralCode } }
