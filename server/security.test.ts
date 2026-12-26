@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { canAdminWrite, hasAdminPermission, isAdminMfaSessionValid, stripSessionCredentials } from './security.js'
+import type { AdminPermission } from './security.js'
 
 describe('stripSessionCredentials', () => {
   it('removes bearer credentials while retaining public session and user fields', () => {
@@ -22,6 +23,7 @@ describe('stripSessionCredentials', () => {
       expect(isAdminMfaSessionValid(false, false, new Date(now), now)).toBe(false)
       expect(isAdminMfaSessionValid(true, false, new Date(now), now)).toBe(false)
       expect(isAdminMfaSessionValid(true, true, new Date(now - 8 * 60 * 60 * 1000 - 1), now)).toBe(false)
+      expect(isAdminMfaSessionValid(true, true, new Date(now - 8 * 60 * 60 * 1000), now)).toBe(true)
       expect(isAdminMfaSessionValid(true, true, new Date(now + 1), now)).toBe(false)
       expect(isAdminMfaSessionValid(true, true, new Date(now), now)).toBe(true)
     })
@@ -29,11 +31,55 @@ describe('stripSessionCredentials', () => {
 
   describe('administrator permissions', () => {
     it('gives super administrators every section and denies customer roles', () => {
-      const permissions = ['overview', 'users', 'investments', 'payments', 'plans', 'activity', 'security', 'compliance'] as const
+      const permissions = [
+        'overview', 'users', 'investments', 'payments', 'plans',
+        'referrals', 'rewards', 'activity', 'security', 'compliance',
+      ] as const
       for (const permission of permissions) {
         expect(hasAdminPermission('super_admin', permission)).toBe(true)
         expect(hasAdminPermission('customer', permission)).toBe(false)
       }
+    })
+
+    it('matches the intended section matrix for each administrator role', () => {
+      const permissions: readonly AdminPermission[] = [
+        'overview', 'users', 'investments', 'payments', 'plans',
+        'referrals', 'rewards', 'activity', 'security', 'compliance',
+      ]
+      const rolePermissions: Record<string, readonly AdminPermission[]> = {
+        super_admin: permissions,
+        admin: ['overview', 'users', 'investments', 'payments', 'plans', 'referrals', 'activity', 'security'],
+        support_admin: ['overview', 'users', 'investments', 'referrals'],
+        finance_admin: ['overview', 'payments'],
+        compliance_officer: ['overview', 'referrals', 'rewards', 'compliance'],
+      }
+
+      for (const [role, expected] of Object.entries(rolePermissions)) {
+        expect(permissions.filter((permission) => hasAdminPermission(role, permission))).toEqual(expected)
+      }
+      expect(permissions.filter((permission) => hasAdminPermission('customer', permission))).toEqual([])
+    })
+
+    it('limits writes to the role-specific writable sections and denies every read-only write', () => {
+      const permissions: readonly AdminPermission[] = [
+        'overview', 'users', 'investments', 'payments', 'plans',
+        'referrals', 'rewards', 'activity', 'security', 'compliance',
+      ]
+      const writablePermissions: Record<string, readonly AdminPermission[]> = {
+        super_admin: permissions,
+        admin: ['overview', 'users', 'investments', 'payments', 'plans', 'referrals', 'activity', 'security'],
+        support_admin: [],
+        finance_admin: [],
+        compliance_officer: ['referrals', 'rewards', 'compliance'],
+      }
+
+      for (const [role, expected] of Object.entries(writablePermissions)) {
+        expect(permissions.filter((permission) => canAdminWrite(role, permission, false))).toEqual(expected)
+        for (const permission of permissions) {
+          expect(canAdminWrite(role, permission, true)).toBe(false)
+        }
+      }
+      expect(canAdminWrite('customer', 'users', false)).toBe(false)
     })
 
     it('does not widen role access for read-only support accounts', () => {
