@@ -1,0 +1,46 @@
+{
+  "name": "omega",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --import tsx server/index.ts",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "test": "vitest run",
+    "preview": "vite preview",
+    "start": "node --import tsx server/index.ts",
+    "db:migrate": "node --env-file-if-exists=.env --import tsx server/db/migrate.ts",
+    "admin:provision": "node --env-file-if-exists=.env --import tsx scripts/provision-super-admin.ts",
+    "admin:role": "node --env-file-if-exists=.env --import tsx scripts/manage-admin-role.ts",
+    "jobs:financial": "node --import tsx server/jobs/financial.ts",
+    "preflight": "node --env-file-if-exists=.env --import tsx scripts/preflight.ts"
+  },
+  "dependencies": {
+    "better-auth": "^1.7.31",
+    "express": "^5.3.0",
+    "lucide-react": "^1.94.0",
+    "nodemailer": "^10.6.8",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "oxlint": "^1.97.0",
+    "tsx": "^4.23.16",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.3",
+    "vitest": "^5.1.2"
+  }
+}

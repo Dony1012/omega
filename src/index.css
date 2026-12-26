@@ -1,0 +1,31 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+
+:root {
+  font-family: 'DM Sans', 'Segoe UI', sans-serif;
+  color: #eef4ed;
+  background: #050b07;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+  --sans: 'DM Sans', 'Segoe UI', sans-serif;
+  --heading: 'Manrope', 'DM Sans', sans-serif;
+  --background: #050b07;
+  --surface: #0b1710;
+  --green-dark: #063d21;
+  --green: #00c853;
+  --gold: #ffc329;
+  --gold-secondary: #e5a817;
+  --text: #ffffff;
+  --text-muted: #a7b3a9;
+}
+
+* { box-sizing: border-box; }
+html { min-width: 320px; scroll-behavior: auto; scroll-padding-top: 85px; }
+body { min-width: 320px; min-height: 100vh; margin: 0; }
+button, input, select, textarea { font: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid #ffc329; outline-offset: 3px; }
+::selection { color: #071109; background: #8bd89d; }
+#root { min-height: 100vh; }

@@ -1,0 +1,72 @@
+services:
+  - type: web
+    name: omega-empire
+    runtime: node
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      - key: BETTER_AUTH_URL
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: KYC_ENCRYPTION_KEY
+        sync: false
+      - key: INDEPENDENT_PENTEST_COMPLETED
+        value: "false"
+      - key: PAYMENT_APPROVALS_CONFIRMED
+        value: "false"
+      - key: REGULATORY_AUTHORIZATION_CONFIRMED
+        value: "false"
+      - key: KYC_AML_OPERATIONAL
+        value: "false"
+      - key: LEGAL_DOCS_PUBLISHED
+        value: "false"
+      - key: MONITORING_CONFIGURED
+        value: "false"
+      - key: BACKUP_RESTORE_TESTED
+        value: "false"
+      - key: LAUNCH_APPROVAL_CONFIRMED
+        value: "false"
+  - type: cron
+    name: omega-financial-jobs
+    runtime: node
+    schedule: "*/5 * * * *"
+    buildCommand: npm ci --include=dev
+    startCommand: npm run jobs:financial
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        fromService:
+          type: web
+          name: omega-empire
+          envVarKey: BETTER_AUTH_SECRET
+      - key: AML_FAILED_PAYMENT_THRESHOLD
+        value: "3"
+      - key: AML_WITHDRAWAL_VELOCITY_THRESHOLD
+        value: "5"
+      - key: SECURITY_LOGIN_FAILURE_THRESHOLD
+        value: "8"
+      - key: SECURITY_PROFILE_CHANGE_THRESHOLD
+        value: "3"
+      - key: FRAUD_SHARED_NETWORK_ACCOUNT_THRESHOLD
+        value: "4"

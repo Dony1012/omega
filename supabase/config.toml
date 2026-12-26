@@ -1,0 +1,5 @@
+[functions.paystack-webhook]
+verify_jwt = false
+
+[functions.scheduled-financial-jobs]
+verify_jwt = false
